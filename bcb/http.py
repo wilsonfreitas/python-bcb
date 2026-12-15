@@ -12,6 +12,7 @@ from tenacity import (
 )
 
 from bcb.exceptions import (
+    BCBAPIBlockedError,
     BCBAPIError,
     BCBAPINotFoundError,
     BCBAPIServerError,
@@ -118,6 +119,40 @@ def _raise_error(
     raise error_cls(message)
 
 
+# BCB's firewall (F5) answers a blocked client with an HTML page titled
+# "Request Rejected" and a 200 status, instead of the expected JSON or CSV.
+_BLOCKED_PAGE_MARKER = b"request rejected"
+
+
+def _is_blocked_page(response: httpx.Response) -> bool:
+    """Return True when the body is BCB's firewall rejection page."""
+    body = response.content.lstrip().lower()
+    return body.startswith(b"<html") and _BLOCKED_PAGE_MARKER in body
+
+
+def raise_if_blocked(
+    response: httpx.Response,
+    *,
+    context: str,
+    blocked_cls: type[Exception] = BCBAPIBlockedError,
+    blocked_message: str | None = None,
+) -> None:
+    """Raise when BCB's firewall rejected the request instead of serving data.
+
+    The rejection page arrives with status 200, so callers that accept 200 and
+    then parse the body must call this first.
+    """
+    if not _is_blocked_page(response):
+        return
+
+    message = blocked_message or (
+        f"{context} request was rejected by the BCB firewall "
+        f"(status {response.status_code}). BCB may be blocking this client's IP "
+        "address; try again later."
+    )
+    _raise_error(blocked_cls, message, response.status_code)
+
+
 def raise_for_status(
     response: httpx.Response,
     *,
@@ -131,6 +166,8 @@ def raise_for_status(
     not_found_message: str | None = None,
     server_error_message: str | None = None,
     error_message: str | None = None,
+    blocked_cls: type[Exception] = BCBAPIBlockedError,
+    blocked_message: str | None = None,
 ) -> None:
     """Raise a consistent project exception for unexpected HTTP statuses."""
     expected = (
@@ -138,6 +175,12 @@ def raise_for_status(
     )
     status_code = response.status_code
     if status_code in expected:
+        raise_if_blocked(
+            response,
+            context=context,
+            blocked_cls=blocked_cls,
+            blocked_message=blocked_message,
+        )
         return
 
     if status_code == 429:
