@@ -27,6 +27,7 @@ from bcb.http import (
     get_client,
     raise_for_request_error,
     raise_for_status,
+    raise_if_blocked,
     timeout_kwargs,
     with_retry,
 )
@@ -527,6 +528,7 @@ def get_json(
             # BCB sends 404 for a window with no data (e.g. before the series starts)
             not_found.append(res)
             continue
+        raise_if_blocked(res, context=f"SGS time series code={code_obj.value}")
         if res.status_code != 200:
             _raise_sgs_response_error(res, code_obj.value)
         texts.append(str(res.text))
@@ -603,6 +605,7 @@ async def async_get_json(
             # BCB sends 404 for a window with no data (e.g. before the series starts)
             not_found.append(res)
             continue
+        raise_if_blocked(res, context=f"SGS time series code={code_obj.value}")
         if res.status_code != 200:
             _raise_sgs_response_error(res, code_obj.value)
         texts.append(str(res.text))

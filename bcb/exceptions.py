@@ -31,6 +31,12 @@ class BCBAPIServerError(BCBAPIError):
     pass
 
 
+class BCBAPIBlockedError(BCBAPIError):
+    """Raised when BCB's firewall rejects the request instead of serving data."""
+
+    pass
+
+
 class CurrencyNotFoundError(BCBError):
     """Raised when a requested currency symbol is not found."""
 
