@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- Requests that BCB's firewall rejects are now reported as `BCBAPIBlockedError`. The rejection is an HTML page titled "Request Rejected" served with status 200, so it passed the status check and reached the parsers: `sgs.get_json()` returned the page as if it were the series JSON. `raise_for_status()` now checks the body before a 200 is accepted, and the SGS fetch path checks it before parsing. `with_retry` retries the new error, because a block is often temporary. (#88)
+
 ## [0.5.0] - 2026-11-28
 
 ### Breaking changes
