@@ -10,8 +10,9 @@ import httpx
 import pytest
 
 from bcb import sgs
-from bcb.exceptions import SGSError
+from bcb.exceptions import BCBAPIBlockedError, SGSError
 from tests.conftest import SGS_JSON_5
+from tests.test_http import F5_BLOCK_PAGE
 
 SGS_CODE_URL = re.compile(r".*bcdata\.sgs\..*")
 
@@ -107,6 +108,18 @@ def test_get_json_does_not_retry_http_status_errors(httpx_mock, monkeypatch):
         sgs.get_json(1)
 
     assert len(httpx_mock.get_requests()) == 1
+
+
+def test_get_json_firewall_block_page_raises(httpx_mock):
+    """A 200 carrying BCB's firewall page must not come back as series data."""
+    httpx_mock.add_response(
+        url=SGS_CODE_URL,
+        status_code=200,
+        content=F5_BLOCK_PAGE,
+    )
+
+    with pytest.raises(BCBAPIBlockedError, match="rejected by the BCB firewall"):
+        sgs.get_json(1)
 
 
 # ---------------------------------------------------------------------------
