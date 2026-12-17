@@ -301,15 +301,54 @@ def test_service_root_value_items_must_be_objects(httpx_mock):
         Expectativas()
 
 
-def test_service_root_context_must_be_string(httpx_mock):
+@pytest.mark.parametrize(
+    "context",
+    [
+        # Olinda since 2026-12: internal host with no public DNS (#91)
+        "https://was-p.bcnet.bcb.gov.br/olinda/servico/Expectativas/versao/v1/odata/$metadata",
+        # new SGS OData service: relative URL
+        "$metadata",
+    ],
+)
+def test_metadata_url_comes_from_service_root_not_odata_context(httpx_mock, context):
     httpx_mock.add_response(
         url=EXPECTATIVAS_BASE_URL,
-        text='{"@odata.context": 123, "value": []}',
-        status_code=200,
+        text=ODATA_SERVICE_ROOT_JSON.replace(EXPECTATIVAS_METADATA_URL, context),
+    )
+    httpx_mock.add_response(url=EXPECTATIVAS_METADATA_URL, content=ODATA_METADATA_XML)
+
+    api = Expectativas()
+
+    assert api.service.metadata.url == EXPECTATIVAS_METADATA_URL
+
+
+def test_metadata_url_for_service_root_without_trailing_slash(httpx_mock):
+    httpx_mock.add_response(
+        url=FUNCTION_BASE_URL.rstrip("/"), text=FUNCTION_SERVICE_ROOT_JSON
+    )
+    httpx_mock.add_response(url=FUNCTION_METADATA_URL, content=FUNCTION_METADATA_XML)
+
+    api = ODataAPI(FUNCTION_BASE_URL.rstrip("/"))
+
+    assert api.service.metadata.url == FUNCTION_METADATA_URL
+
+
+def test_function_import_accepts_simple_entity_set_name(httpx_mock):
+    # Olinda's live PTAX metadata (2026-12) uses EntitySet="_CotacaoMoedaDia".
+    httpx_mock.add_response(url=PTAX_BASE_URL, text=PTAX_SERVICE_ROOT_JSON)
+    httpx_mock.add_response(
+        url=PTAX_METADATA_URL,
+        content=PTAX_METADATA_XML.replace(
+            b'EntitySet="br.gov.bcb.olinda.servico.PTAX.', b'EntitySet="'
+        ),
     )
 
-    with pytest.raises(ODataError, match="@odata.context.*string"):
-        Expectativas()
+    service = PTAX().service
+
+    fi = service.metadata.function_imports["CotacaoMoedaDia"]
+    assert fi.entity_set.name == "_CotacaoMoedaDia"
+    # both entity sets are used by function imports, so none is standalone
+    assert service._standalone_entity_sets() == []
 
 
 def test_metadata_status_error_raises_odata_error(httpx_mock):
