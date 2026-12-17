@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.5.1] - 2026-12-17
 
 ### Fixed
 - All OData APIs (`PTAX`, `Expectativas`, ...) failed with a DNS error since 12–13/12/2026: Olinda's service root now puts an internal host (`was-p.bcnet.bcb.gov.br`) in `@odata.context`. The `$metadata` URL is now built from the service root (`<root>/$metadata`), as the OData standard defines, and `@odata.context` is ignored. This also makes `ODataAPI` work with the new SGS OData service (`https://www3.bcb.gov.br/sgspub/rest/odata/`), which returns a relative `"$metadata"`. (#91, #92)
