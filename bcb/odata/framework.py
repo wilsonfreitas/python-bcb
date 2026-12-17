@@ -486,8 +486,10 @@ class ODataMetadata:
 
         def _parse_function_import(e: Any) -> ODataFunctionImport:
             function = self._functions_fullnames[e.attrib["Function"]]
-            entity_set = self._entity_sets_fullnames[e.attrib["EntitySet"]]
-            self._used_elements.append(e.attrib["EntitySet"])
+            # OData v4 allows a qualified or a simple name; Olinda uses simple since 2026-12
+            name = e.attrib["EntitySet"]
+            entity_set = self.entity_sets.get(name) or self._entity_sets_fullnames[name]
+            self._used_elements.append(entity_set.fullname)
             return ODataFunctionImport(e.attrib["Name"], function, entity_set)
 
         self.function_imports: dict[str, ODataFunctionImport] = {
@@ -535,22 +537,17 @@ class ODataService:
                 )
             endpoints.append(ODataEndPoint(**endpoint))
         self.endpoints = endpoints
-        odata_context = _required_field(
-            self.api_data, "@odata.context", context=context
-        )
-        if not isinstance(odata_context, str):
-            raise ODataError(
-                "OData service response field '@odata.context' must be a string"
-            )
-        self._odata_context_url = odata_context
+        # Not '@odata.context': Olinda fills it with an internal host and the new
+        # SGS service with a relative "$metadata" (#91). OData puts it at <root>/$metadata.
+        metadata_url = self.url.rstrip("/") + "/$metadata"
 
         # Use cached metadata if available, otherwise create and cache new one
         with _METADATA_CACHE_LOCK:
-            if self._odata_context_url in _METADATA_CACHE:
-                self.metadata = _METADATA_CACHE[self._odata_context_url]
+            if metadata_url in _METADATA_CACHE:
+                self.metadata = _METADATA_CACHE[metadata_url]
             else:
-                self.metadata = ODataMetadata(self._odata_context_url, timeout=timeout)
-                _METADATA_CACHE[self._odata_context_url] = self.metadata
+                self.metadata = ODataMetadata(metadata_url, timeout=timeout)
+                _METADATA_CACHE[metadata_url] = self.metadata
 
     def __getitem__(self, item: str) -> Union[ODataEntitySet, ODataFunctionImport]:
         es = self.entity_sets.get(item)
