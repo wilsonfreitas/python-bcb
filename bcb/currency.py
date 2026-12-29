@@ -2,48 +2,69 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import threading
 from datetime import date, timedelta
-from io import BytesIO, StringIO
-from typing import Dict, List, Literal, NamedTuple, NoReturn, Union, overload
-from urllib.parse import urlencode
+from io import StringIO
+from typing import Dict, List, Literal, NamedTuple, NoReturn, Union, cast, overload
 
 import httpx
-import numpy as np
 import pandas as pd
-from lxml import etree, html
 
 from bcb.http import (
     RequestTimeout,
-    get_async_client,
     get_client,
     raise_for_request_error,
     raise_for_status,
     timeout_kwargs,
 )
 from bcb.exceptions import BCBAPIError, CurrencyNotFoundError
+from bcb.odata.api import EndpointQuery, ODataAPI, _format_ptax_date_parameter
 from bcb.utils import Date, DateInput
 
 logger = logging.getLogger(__name__)
 
 """
-O módulo :py:mod:`bcb.currency` tem como objetivo fazer consultas no site do conversor de moedas do BCB.
+O módulo :py:mod:`bcb.currency` consulta as cotações de fechamento do conversor
+de moedas do BCB (aba "Cotação de moedas" de
+https://www.bcb.gov.br/estabilidadefinanceira/cotacoesmoedas), que usa o serviço
+OData ``PTAX_Site`` do Olinda.
 """
 
+# The service behind the "Cotação de moedas" tab of
+# https://www.bcb.gov.br/estabilidadefinanceira/cotacoesmoedas (not the public PTAX one).
+_PTAX_SITE_URL = "https://olinda.bcb.gov.br/olinda/servico/PTAX_Site/versao/v1/odata/"
+_RATE_FIELDS = ("dataCotacao", "taxaCompra", "taxaVenda")
+_CSV_HEADER = "dataCotacao,"
+_PTAX_SITE: ODataAPI | None = None
 
-def _currency_url(currency_id: int, start_date: DateInput, end_date: DateInput) -> str:
-    start_date = Date(start_date)
-    end_date = Date(end_date)
-    params = urlencode(
-        {
-            "method": "gerarCSVFechamentoMoedaNoPeriodo",
-            "ChkMoeda": currency_id,
-            "DATAINI": start_date.date.strftime("%d/%m/%Y"),
-            "DATAFIM": end_date.date.strftime("%d/%m/%Y"),
-        }
+
+def _ptax_site(timeout: RequestTimeout = None) -> ODataAPI:
+    """The ``PTAX_Site`` OData service, built once per session.
+
+    Building it fetches the service root and ``$metadata`` (two requests);
+    :func:`clear_cache` drops it so the next call builds it again.
+    """
+    global _PTAX_SITE
+    if _PTAX_SITE is None:
+        api = ODataAPI(
+            _PTAX_SITE_URL,
+            timeout=timeout,
+            parameter_formatters={
+                "inicioPeriodo": _format_ptax_date_parameter,  # MM-DD-YYYY
+                "fimPeriodo": _format_ptax_date_parameter,
+            },
+        )
+        # The caller's timeout is for this setup only; each query passes its own.
+        api._timeout = None
+        _PTAX_SITE = api
+    return _PTAX_SITE
+
+
+def _no_rates(symbol: str) -> BCBAPIError:
+    return BCBAPIError(
+        f"BCB API returned no exchange rates for {symbol} in the requested period",
+        status_code=400,
     )
-    return f"https://ptax.bcb.gov.br/ptax_internet/consultaBoletim.do?{params}"
 
 
 class _CacheKey(NamedTuple):
@@ -116,9 +137,10 @@ _DEFAULT_CACHE = _ThreadSafeCache()
 def clear_cache(cache: _ThreadSafeCache | None = None) -> None:
     """Clear the module-level session cache.
 
-    :func:`get` and :func:`get_currency_list` cache the currency ID list and
-    the full currency master table for the duration of the Python session so
-    that repeated calls do not make redundant HTTP requests.  Call this
+    :func:`get` keeps the ``PTAX_Site`` OData service (service root and
+    ``$metadata``) and its currency code table, and :func:`get_currency_list`
+    keeps the full currency master table for the duration of the Python session so that repeated
+    calls do not make redundant HTTP requests.  Call this
     function to force a fresh fetch on the next request (useful in tests or
     long-running scripts where the master data may have changed).
 
@@ -127,66 +149,9 @@ def clear_cache(cache: _ThreadSafeCache | None = None) -> None:
     cache : _ThreadSafeCache, optional
         Cache instance to clear. If None, uses module-level default.
     """
+    global _PTAX_SITE
+    _PTAX_SITE = None
     (cache or _DEFAULT_CACHE).clear()
-
-
-def _currency_id_list(
-    cache: _ThreadSafeCache | None = None,
-    *,
-    timeout: RequestTimeout = None,
-) -> pd.DataFrame:
-    """Fetch list of available currency IDs and names.
-
-    Parameters
-    ----------
-    cache : _ThreadSafeCache, optional
-        Cache instance to use. If None, uses module-level default.
-
-    Returns
-    -------
-    pd.DataFrame
-        DataFrame with columns: name, id
-
-    Raises
-    ------
-    BCBRateLimitError
-        If API rate limit is exceeded (429)
-    BCBAPINotFoundError
-        If API endpoint not found (404)
-    BCBAPIError
-        If API returns error response
-    """
-    cache = cache or _DEFAULT_CACHE
-    cache_key = _CacheKey(type="currency_id_list")
-    cached = cache.get(cache_key)
-    if cached is not None:
-        return cached
-
-    url1 = (
-        "https://ptax.bcb.gov.br/ptax_internet/consultaBoletim.do?"
-        "method=exibeFormularioConsultaBoletim"
-    )
-    logger.debug(f"Fetching currency ID list from {url1}")
-    try:
-        res = get_client().get(url1, **timeout_kwargs(timeout))
-    except httpx.HTTPError as ex:
-        raise_for_request_error(ex, context="Currency ID list")
-    logger.debug(
-        f"Currency ID list response: status={res.status_code}, length={len(res.content)}"
-    )
-    raise_for_status(
-        res,
-        context="Currency ID list",
-        not_found_message="BCB API endpoint not found (404)",
-    )
-
-    doc = html.parse(BytesIO(res.content)).getroot()
-    xpath = "//select[@name='ChkMoeda']/option"
-    x = [(elm.text, elm.get("value")) for elm in doc.xpath(xpath)]
-    df = pd.DataFrame(x, columns=["name", "id"])
-    df["id"] = df["id"].astype("int32")
-    cache.set(cache_key, df)
-    return df
 
 
 def _get_valid_currency_list(
@@ -306,14 +271,55 @@ def get_currency_list(
     return df
 
 
-def _get_currency_id(symbol: str, *, timeout: RequestTimeout = None) -> int:
-    id_list = _currency_id_list(timeout=timeout)
-    all_currencies = get_currency_list(timeout=timeout)
-    x = pd.merge(id_list, all_currencies, on=["name"])
-    matches = x.loc[x["symbol"] == symbol, "id"]
+def _currency_codes(timeout: RequestTimeout = None) -> pd.DataFrame:
+    """Symbol -> BCB currency code, from ``MoedaPais`` (cached).
+
+    Returns
+    -------
+    pd.DataFrame
+        DataFrame with columns: symbol, code
+    """
+    cache_key = _CacheKey(type="currency_codes")
+    cached = _DEFAULT_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    df = _ptax_site(timeout).get_endpoint("MoedaPais").query().collect(timeout=timeout)
+    if df.empty or not {"simbolo", "codigo", "dataExclusaoPtax"} <= set(df.columns):
+        # Never cache an empty table: that is what made every symbol fail in #94.
+        raise BCBAPIError("BCB currency code list is empty", status_code=502)
+    df = df.assign(
+        excluded=pd.to_datetime(df["dataExclusaoPtax"], format="%d/%m/%Y"),
+        symbol=df["simbolo"].astype(str).str.strip(),
+        code=df["codigo"].astype("int32"),
+    )
+    # One row per country: keep the active code, else the most recently excluded.
+    df = df.sort_values("excluded", na_position="last").drop_duplicates(
+        "symbol", keep="last"
+    )
+    codes = df[["symbol", "code"]].reset_index(drop=True)
+    _DEFAULT_CACHE.set(cache_key, codes)
+    return codes
+
+
+def _get_currency_code(symbol: str, *, timeout: RequestTimeout = None) -> int:
+    codes = _currency_codes(timeout)
+    matches = codes.loc[codes["symbol"] == symbol, "code"]
     if matches.empty:
         raise CurrencyNotFoundError(f"Unknown currency symbol: {symbol}")
-    return int(matches.max())
+    return int(matches.iloc[0])
+
+
+def _rates_query(
+    symbol: str, start: DateInput, end: DateInput, timeout: RequestTimeout
+) -> EndpointQuery:
+    code = _get_currency_code(symbol, timeout=timeout)
+    return (
+        _ptax_site(timeout)
+        .get_endpoint("CotacaoPeridoMoeda")
+        .query()
+        .parameters(codigoMoeda=code, inicioPeriodo=start, fimPeriodo=end)
+    )
 
 
 def _raise_no_valid_currency_symbols(symbols: List[str]) -> NoReturn:
@@ -321,198 +327,50 @@ def _raise_no_valid_currency_symbols(symbols: List[str]) -> NoReturn:
     raise CurrencyNotFoundError(f"No valid currency symbols found: {requested}")
 
 
-def _is_html_response(response: httpx.Response) -> bool:
-    content_type = response.headers.get("Content-Type", "").lower()
-    if content_type.startswith("text/html"):
-        return True
-    body = response.content.lstrip().lower()
-    return body.startswith((b"<!doctype html", b"<html", b"<body", b"<div"))
+def _parse_rates(df: pd.DataFrame, symbol: str) -> pd.DataFrame:
+    """Daily closing rates as ``(symbol, bid)`` / ``(symbol, ask)`` columns.
 
-
-def _clean_currency_error_message(message: str) -> str:
-    message = re.sub(r"^\W+", "", message)
-    message = re.sub(r"\W+$", "", message)
-    message = re.sub(r"\s+", " ", message)
-    return message.strip()
-
-
-def _extract_currency_html_error(content: bytes) -> str | None:
-    try:
-        doc = html.parse(BytesIO(content)).getroot()
-    except (etree.ParserError, ValueError):
-        return None
-    if doc is None:  # empty body: lxml parses it to a tree without a root
-        return None
-    xpath = "//div[@class='msgErro']"
-    for element in doc.xpath(xpath):
-        message = _clean_currency_error_message(str(element.text_content()))
-        if message:
-            return message
-    return None
-
-
-def _raise_currency_html_error(response: httpx.Response, symbol: str) -> NoReturn:
-    message = _extract_currency_html_error(response.content)
-    if message:
+    ``bid`` is ``taxaCompra`` and ``ask`` is ``taxaVenda`` (BRL per unit of
+    the currency), the values of the old PTAX CSV.
+    """
+    if df.empty:
+        raise _no_rates(symbol)
+    missing = [f for f in _RATE_FIELDS if f not in df.columns]
+    if missing:
         raise BCBAPIError(
-            f"BCB API returned error for {symbol}: {message}",
-            status_code=400,
+            f"Currency data for {symbol}: missing fields {', '.join(missing)}",
+            status_code=502,
         )
-    raise BCBAPIError(
-        f"BCB API returned an HTML response for {symbol} "
-        "without a recognized BCB error message",
-        status_code=400,
-    )
+    # The service repeats some days, with the rates or with nulls (EUR
+    # 2019-12-23: one row with rates, four empty ones): keep the rate.
+    df = df.dropna(subset=["taxaCompra", "taxaVenda"], how="all")
+    if df.empty:
+        raise _no_rates(symbol)
+    out = pd.DataFrame(
+        {
+            "bid": df["taxaCompra"].astype("float64").to_numpy(),
+            "ask": df["taxaVenda"].astype("float64").to_numpy(),
+        },
+        index=pd.DatetimeIndex(
+            pd.to_datetime(df["dataCotacao"], format="%Y-%m-%d"), name="Date"
+        ),
+    ).sort_index()
+    out = out.loc[~out.index.duplicated(keep="last")]
+    out.columns = pd.MultiIndex.from_tuples([(symbol, "bid"), (symbol, "ask")])
+    return out
 
 
-def _fetch_symbol_response(
-    symbol: str,
-    start_date: DateInput,
-    end_date: DateInput,
-    *,
-    timeout: RequestTimeout = None,
-) -> "httpx.Response":
-    """Fetch exchange rate CSV response for a symbol.
-
-    Parameters
-    ----------
-    symbol : str
-        Currency symbol (e.g., 'USD')
-    start_date : DateInput
-        Start date for the query
-    end_date : DateInput
-        End date for the query
-
-    Returns
-    -------
-    httpx.Response
-        Response object with CSV content
-
-    Raises
-    ------
-    CurrencyNotFoundError
-        If the currency symbol is not found
-    BCBRateLimitError
-        If API rate limit is exceeded (429)
-    BCBAPIError
-        If API returns other error status codes or HTML error page
-    """
-    cid = _get_currency_id(
-        symbol, timeout=timeout
-    )  # Raises CurrencyNotFoundError if not found
-    url = _currency_url(cid, start_date, end_date)
-    logger.debug(f"Fetching currency data for {symbol} from {url.split('?')[0]}")
-    try:
-        res = get_client().get(url, **timeout_kwargs(timeout))
-    except httpx.HTTPError as ex:
-        raise_for_request_error(ex, context=f"Currency data for {symbol}")
-    logger.debug(
-        f"Currency data response: status={res.status_code}, length={len(res.content)}"
-    )
-
-    # Handle HTML error responses (e.g., no data for date range).
-    if _is_html_response(res):
-        _raise_currency_html_error(res, symbol)
-
-    raise_for_status(
-        res,
-        context=f"Currency data for {symbol}",
-        not_found_message=f"Currency data not found for {symbol}",
-    )
-
-    return res
-
-
-def _validate_currency_csv(csv_text: str) -> pd.DataFrame:
-    """Parse and validate currency CSV format.
-
-    Parameters
-    ----------
-    csv_text : str
-        CSV content from BCB API
-
-    Returns
-    -------
-    pd.DataFrame
-        Parsed DataFrame with all columns
-
-    Raises
-    ------
-    BCBAPIError
-        If CSV format is invalid (wrong column count)
-    """
-    if not csv_text.strip():
-        raise BCBAPIError("Currency CSV response is empty", status_code=400)
-    try:
-        df = pd.read_csv(StringIO(csv_text), delimiter=";", header=None, dtype=str)
-    except (pd.errors.EmptyDataError, pd.errors.ParserError) as e:
-        raise BCBAPIError(f"Failed to parse currency CSV: {e}", status_code=400) from e
-
-    # Validate column count
-    if len(df.columns) != 8:
+def _checked_csv(text: str, symbol: str) -> str:
+    """Return the raw CSV, or raise if it is not CSV or has no rows."""
+    lines = text.strip().splitlines()
+    if not lines or not lines[0].startswith(_CSV_HEADER):
         raise BCBAPIError(
-            f"Invalid CSV format: expected 8 columns, got {len(df.columns)}",
-            status_code=400,
+            f"Currency data for {symbol}: unexpected response, not CSV",
+            status_code=502,
         )
-
-    # Assign meaningful names
-    df.columns = ["Date", "_col1", "_col2", "_col3", "bid", "ask", "_col6", "_col7"]
-    return df
-
-
-def _parse_currency_dates(df: pd.DataFrame) -> pd.DataFrame:
-    """Parse and validate date column in currency CSV.
-
-    Parameters
-    ----------
-    df : pd.DataFrame
-        DataFrame with Date column as strings
-
-    Returns
-    -------
-    pd.DataFrame
-        DataFrame with parsed DatetimeIndex
-
-    Raises
-    ------
-    BCBAPIError
-        If date parsing fails
-    """
-    try:
-        df["Date"] = pd.to_datetime(df["Date"], format="%d%m%Y")
-    except (TypeError, ValueError) as e:
-        raise BCBAPIError(
-            f"Failed to parse currency date column: {str(e)}", status_code=400
-        ) from e
-    return df
-
-
-def _parse_currency_types(df: pd.DataFrame) -> pd.DataFrame:
-    """Parse and validate data types in currency DataFrame.
-
-    Parameters
-    ----------
-    df : pd.DataFrame
-        DataFrame with mixed types
-
-    Returns
-    -------
-    pd.DataFrame
-        DataFrame with validated types
-
-    Raises
-    ------
-    BCBAPIError
-        If type conversion fails
-    """
-    try:
-        df["bid"] = df["bid"].str.replace(",", ".").astype(np.float64)
-        df["ask"] = df["ask"].str.replace(",", ".").astype(np.float64)
-    except (TypeError, ValueError) as e:
-        raise BCBAPIError(
-            f"Failed to parse currency numeric columns: {str(e)}", status_code=400
-        ) from e
-    return df
+    if len(lines) == 1:
+        raise _no_rates(symbol)
+    return text
 
 
 def _get_symbol(
@@ -522,39 +380,9 @@ def _get_symbol(
     *,
     timeout: RequestTimeout = None,
 ) -> pd.DataFrame:
-    """Fetch and parse exchange rate data for a symbol.
-
-    Parameters
-    ----------
-    symbol : str
-        Currency symbol
-    start_date : DateInput
-        Start date
-    end_date : DateInput
-        End date
-
-    Returns
-    -------
-    pd.DataFrame
-        DataFrame with exchange rate data
-
-    Raises
-    ------
-    CurrencyNotFoundError
-        If currency not found
-    BCBAPIError
-        If API returns error or data format is invalid
-    """
-    res = _fetch_symbol_response(symbol, start_date, end_date, timeout=timeout)
-    df = _validate_currency_csv(res.text)
-    df = _parse_currency_dates(df)
-    df = _parse_currency_types(df)
-    df1 = df.set_index("Date")
-    n = ["bid", "ask"]
-    df1 = df1[n]
-    tuples = list(zip([symbol] * len(n), n, strict=True))
-    df1.columns = pd.MultiIndex.from_tuples(tuples)
-    return df1
+    """Fetch the daily closing rates of a symbol."""
+    query = _rates_query(symbol, start_date, end_date, timeout)
+    return _parse_rates(query.collect(timeout=timeout), symbol)
 
 
 def _get_symbol_text(
@@ -564,35 +392,13 @@ def _get_symbol_text(
     *,
     timeout: RequestTimeout = None,
 ) -> str:
-    """Fetch exchange rate data as CSV text for a symbol.
-
-    Parameters
-    ----------
-    symbol : str
-        Currency symbol
-    start_date : DateInput
-        Start date
-    end_date : DateInput
-        End date
-
-    Returns
-    -------
-    str
-        CSV text with exchange rate data
-
-    Raises
-    ------
-    CurrencyNotFoundError
-        If currency not found
-    BCBAPIError
-        If API returns error
-    """
-    res = _fetch_symbol_response(symbol, start_date, end_date, timeout=timeout)
-    return res.text
+    """Fetch the daily closing rates of a symbol as the service's raw CSV."""
+    query = _rates_query(symbol, start_date, end_date, timeout).format("text/csv")
+    return _checked_csv(query.text(timeout=timeout), symbol)
 
 
 # Type alias for text output with multiple symbols
-CurrencyTextResult = Dict[str, str]  # Maps symbol → CSV text
+CurrencyTextResult = Dict[str, str]  # Maps symbol → raw CSV text
 CurrencySide = Literal["ask", "bid", "both"]
 CurrencyGroupBy = Literal["symbol", "side"]
 CurrencyOutput = Literal["dataframe", "text"]
@@ -758,7 +564,8 @@ def get(
         Define se os índices de coluna são agrupados por ``symbol`` ou
         por ``side``.
     output : {"dataframe", "text"}, default "dataframe"
-        Define o formato de saída. Use ``"text"`` para retornar o CSV bruto.
+        Define o formato de saída. Use ``"text"`` para retornar o CSV bruto
+        do serviço.
     tidy : bool, default False
         Quando ``True`` e ``output='dataframe'``, retorna um DataFrame em
         formato tidy com colunas ``Date``, ``symbol``, ``side`` e ``value``.
@@ -773,10 +580,20 @@ def get(
 
     Notes
     -----
-    The currency ID list and the master currency table are cached in memory
-    for the lifetime of the Python session so that multiple calls to
-    :func:`get` do not repeat the same HTTP requests.  Use
-    :func:`clear_cache` to invalidate the cache when fresh data is needed.
+    Os dados são os do conversor de moedas do BCB (aba "Cotação de moedas"
+    de https://www.bcb.gov.br/estabilidadefinanceira/cotacoesmoedas), que
+    usa o serviço OData ``PTAX_Site`` (função ``CotacaoPeridoMoeda``): uma
+    cotação de fechamento por dia, com ``bid`` = ``taxaCompra`` e ``ask`` =
+    ``taxaVenda``. O símbolo é convertido no código de moeda do BCB pela
+    tabela ``MoedaPais``; um símbolo que não está nela levanta
+    :class:`~bcb.exceptions.CurrencyNotFoundError` (e é pulado numa lista).
+    Um período sem cotação (um fim de semana, por exemplo) levanta
+    :class:`~bcb.exceptions.BCBAPIError`. Erros HTTP do serviço levantam
+    :class:`~bcb.exceptions.ODataError`.
+
+    O serviço e a tabela de códigos ficam em memória durante a sessão (três
+    requisições a mais na primeira chamada: raiz do serviço, ``$metadata`` e
+    ``MoedaPais``). Use :func:`clear_cache` para buscá-los de novo.
 
     DataFrame :
         Série temporal com cotações diárias das moedas solicitadas.
@@ -809,147 +626,6 @@ def get(
     return _shape_rates(dss, symbols, side, groupby, tidy)
 
 
-async def _async_currency_id_list(
-    cache: _ThreadSafeCache | None = None,
-    *,
-    timeout: RequestTimeout = None,
-) -> pd.DataFrame:
-    """Async version of _currency_id_list()."""
-    cache = cache or _DEFAULT_CACHE
-    cache_key = _CacheKey(type="currency_id_list")
-    cached = cache.get(cache_key)
-    if cached is not None:
-        return cached
-
-    url1 = (
-        "https://ptax.bcb.gov.br/ptax_internet/consultaBoletim.do?"
-        "method=exibeFormularioConsultaBoletim"
-    )
-    try:
-        res = await get_async_client().get(url1, **timeout_kwargs(timeout))
-    except httpx.HTTPError as ex:
-        raise_for_request_error(ex, context="Currency ID list")
-    raise_for_status(
-        res,
-        context="Currency ID list",
-        not_found_message="BCB API endpoint not found (404)",
-    )
-
-    doc = html.parse(BytesIO(res.content)).getroot()
-    xpath = "//select[@name='ChkMoeda']/option"
-    x = [(elm.text, elm.get("value")) for elm in doc.xpath(xpath)]
-    df = pd.DataFrame(x, columns=["name", "id"])
-    df["id"] = df["id"].astype("int32")
-    cache.set(cache_key, df)
-    return df
-
-
-async def _async_get_valid_currency_list(
-    _date: date,
-    n: int = 0,
-    max_rollback: int = 30,
-    *,
-    timeout: RequestTimeout = None,
-) -> "httpx.Response":
-    """Async version of _get_valid_currency_list()."""
-    days_rolled_back = (date.today() - _date).days
-    if days_rolled_back > max_rollback:
-        raise BCBAPIError(
-            f"No currency list available in last {max_rollback} days",
-            status_code=503,
-        )
-
-    url2 = f"https://www4.bcb.gov.br/Download/fechamento/M{_date:%Y%m%d}.csv"
-    try:
-        res = await get_async_client().get(url2, **timeout_kwargs(timeout))
-    except httpx.HTTPError as ex:
-        if n >= 3:
-            raise_for_request_error(ex, context="Currency list")
-        return await _async_get_valid_currency_list(
-            _date, n + 1, max_rollback, timeout=timeout
-        )
-
-    if res.status_code == 200:
-        return res
-    if res.status_code == 429 or res.status_code >= 500:
-        raise_for_status(res, context="Currency list")
-    return await _async_get_valid_currency_list(
-        _date - timedelta(1), 0, max_rollback, timeout=timeout
-    )
-
-
-async def _async_get_currency_list(
-    cache: _ThreadSafeCache | None = None,
-    *,
-    timeout: RequestTimeout = None,
-) -> pd.DataFrame:
-    """Async version of get_currency_list()."""
-    cache = cache or _DEFAULT_CACHE
-    cache_key = _CacheKey(type="currency_list")
-    cached = cache.get(cache_key)
-    if cached is not None:
-        return cached
-
-    res = await _async_get_valid_currency_list(date.today(), timeout=timeout)
-    df = pd.read_csv(StringIO(res.text), delimiter=";")
-    df.columns = [
-        "code",
-        "name",
-        "symbol",
-        "country_code",
-        "country_name",
-        "type",
-        "exclusion_date",
-    ]
-    df = df.loc[~df["country_code"].isna()]
-    df["exclusion_date"] = pd.to_datetime(df["exclusion_date"], dayfirst=True)
-    df["country_code"] = df["country_code"].astype("int32")
-    df["code"] = df["code"].astype("int32")
-    df["symbol"] = df["symbol"].str.strip()
-    cache.set(cache_key, df)
-    return df
-
-
-async def _async_get_currency_id(symbol: str, *, timeout: RequestTimeout = None) -> int:
-    """Async version of _get_currency_id() with concurrent cache warming."""
-    id_list, all_currencies = await asyncio.gather(
-        _async_currency_id_list(timeout=timeout),
-        _async_get_currency_list(timeout=timeout),
-    )
-    x = pd.merge(id_list, all_currencies, on=["name"])
-    matches = x.loc[x["symbol"] == symbol, "id"]
-    if matches.empty:
-        raise CurrencyNotFoundError(f"Unknown currency symbol: {symbol}")
-    return int(matches.max())
-
-
-async def _async_fetch_symbol_response(
-    symbol: str,
-    start_date: DateInput,
-    end_date: DateInput,
-    *,
-    timeout: RequestTimeout = None,
-) -> "httpx.Response":
-    """Async version of _fetch_symbol_response()."""
-    cid = await _async_get_currency_id(symbol, timeout=timeout)
-    url = _currency_url(cid, start_date, end_date)
-    try:
-        res = await get_async_client().get(url, **timeout_kwargs(timeout))
-    except httpx.HTTPError as ex:
-        raise_for_request_error(ex, context=f"Currency data for {symbol}")
-
-    if _is_html_response(res):
-        _raise_currency_html_error(res, symbol)
-
-    raise_for_status(
-        res,
-        context=f"Currency data for {symbol}",
-        not_found_message=f"Currency data not found for {symbol}",
-    )
-
-    return res
-
-
 async def _async_get_symbol(
     symbol: str,
     start_date: DateInput,
@@ -958,18 +634,9 @@ async def _async_get_symbol(
     timeout: RequestTimeout = None,
 ) -> pd.DataFrame:
     """Async version of _get_symbol()."""
-    res = await _async_fetch_symbol_response(
-        symbol, start_date, end_date, timeout=timeout
-    )
-    df = _validate_currency_csv(res.text)
-    df = _parse_currency_dates(df)
-    df = _parse_currency_types(df)
-    df1 = df.set_index("Date")
-    n = ["bid", "ask"]
-    df1 = df1[n]
-    tuples = list(zip([symbol] * len(n), n, strict=True))
-    df1.columns = pd.MultiIndex.from_tuples(tuples)
-    return df1
+    query = _rates_query(symbol, start_date, end_date, timeout)
+    df = cast(pd.DataFrame, await query.async_collect(timeout=timeout))
+    return _parse_rates(df, symbol)
 
 
 async def _async_get_symbol_text(
@@ -980,10 +647,8 @@ async def _async_get_symbol_text(
     timeout: RequestTimeout = None,
 ) -> str:
     """Async version of _get_symbol_text()."""
-    res = await _async_fetch_symbol_response(
-        symbol, start_date, end_date, timeout=timeout
-    )
-    return res.text
+    query = _rates_query(symbol, start_date, end_date, timeout).format("text/csv")
+    return _checked_csv(await query.async_text(timeout=timeout), symbol)
 
 
 async def async_get(
@@ -1037,6 +702,9 @@ async def async_get(
     symbols = _validate_currency_query_inputs(
         symbols, start, end, side, groupby, output
     )
+    # The service setup and the code table are sync: load them off the event
+    # loop, once, before gather (then each symbol only reads the cache).
+    await asyncio.to_thread(_currency_codes, timeout)
 
     if output == "text":
         results: Dict[str, str] = {}

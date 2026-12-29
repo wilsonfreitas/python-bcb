@@ -230,7 +230,9 @@ class ODataParameter:
 
     def format(self, value: Any) -> str:
         if self.type == "Edm.Decimal":
-            return f"{float(value)}"
+            number = float(value)
+            # Olinda answers 500 to "220.0" for a Decimal parameter: send "220".
+            return str(int(number)) if number.is_integer() else str(number)
         elif self.type == "Edm.Int32":
             return f"{int(value)}"
         elif self.type == "Edm.String":
