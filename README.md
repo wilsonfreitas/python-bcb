@@ -35,7 +35,7 @@ Utiliza o webservice do SGS ([Sistema Gerenciador de Séries Temporais](https://
 
 ### Conversor de Moedas
 
-Implementado no módulo `currency`, realiza webscraping no site do [Conversor de Moedas](https://www.bcb.gov.br/conversao) do Banco Central. Fornece séries temporais de frequência diária de taxas de câmbio (cotações de compra e venda).
+Implementado no módulo `currency`, obtém os dados da aba "Cotação de moedas" da página [Cotação e conversor de valores](https://www.bcb.gov.br/estabilidadefinanceira/cotacoesmoedas) do Banco Central, pelo serviço OData `PTAX_Site` que a página usa. Fornece séries temporais de frequência diária de taxas de câmbio (cotações de compra e venda) de qualquer moeda da página.
 
 ### OData - APIs Estruturadas
 
@@ -179,7 +179,7 @@ logger.setLevel(logging.DEBUG)
 
 ### P: Existe cache para evitar requisições redundantes?
 **R:** Sim:
-- `bcb.currency`: Cache em memória automático de listas de moedas
+- `bcb.currency`: Cache em memória automático da tabela de códigos de moedas e da lista de moedas
 - `bcb.odata`: Metadados OData em cache por URL de serviço
 - Chame `currency.clear_cache()` para resetar se dados mudarem
 

@@ -11,316 +11,146 @@ import pandas as pd
 import pytest
 
 from bcb import currency
-from bcb.exceptions import BCBAPIError, CurrencyNotFoundError
+from bcb.exceptions import BCBAPIError, CurrencyNotFoundError, ODataError
+from tests.conftest import (
+    PTAX_EMPTY_JSON,
+    PTAX_MOEDA_PAIS_URL,
+    PTAX_RATE_URL,
+    PTAX_RATES_JSON,
+    PTAX_SITE_BASE_URL,
+    PTAX_SITE_METADATA_URL,
+    PTAX_SITE_METADATA_XML,
+    PTAX_SITE_ROOT_JSON,
+    add_ptax_site_mocks,
+    ptax_rate_url,
+)
 
 START = datetime(2020, 12, 1)
 END = datetime(2020, 12, 7)
 
-PTAX_ID_LIST_URL = re.compile(r".*exibeFormularioConsultaBoletim.*")
 PTAX_CSV_DOWNLOAD_URL = re.compile(r".*www4\.bcb\.gov\.br.*\.csv")
-PTAX_RATE_URL = re.compile(r".*gerarCSVFechamento.*")
+HTML_PAGE = "<!DOCTYPE html><html><body>Cotações</body></html>"
+
+
+def add_rate_mock(httpx_mock, code=220, **kwargs):
+    kwargs.setdefault("text", PTAX_RATES_JSON)
+    httpx_mock.add_response(url=ptax_rate_url(code), **kwargs)
 
 
 # ---------------------------------------------------------------------------
-# 404 and 429 API response errors
+# Service setup errors (service root / $metadata / MoedaPais)
 # ---------------------------------------------------------------------------
 
 
-def test_get_currency_id_list_404_raises(httpx_mock):
-    """Test that 404 response raises BCBAPINotFoundError."""
-    httpx_mock.add_response(
-        url=PTAX_ID_LIST_URL,
-        status_code=404,
-    )
-    with pytest.raises(BCBAPIError):
-        currency._currency_id_list()
+def test_service_root_error_raises_odata_error(httpx_mock):
+    httpx_mock.add_response(url=PTAX_SITE_BASE_URL, status_code=500)
+    with pytest.raises(ODataError):
+        currency.get("USD", START, END)
 
 
-def test_get_currency_id_list_429_rate_limit_raises(httpx_mock):
-    """Test that 429 response raises BCBRateLimitError."""
-    from bcb.exceptions import BCBRateLimitError
-
-    httpx_mock.add_response(
-        url=PTAX_ID_LIST_URL,
-        status_code=429,
-    )
-    with pytest.raises(BCBRateLimitError):
-        currency._currency_id_list()
+def test_service_root_html_page_raises(httpx_mock):
+    # What the legacy PTAX pages return now: a 200 HTML page after a redirect.
+    httpx_mock.add_response(url=PTAX_SITE_BASE_URL, text=HTML_PAGE)
+    with pytest.raises(ODataError, match="invalid JSON"):
+        currency.get("USD", START, END)
+    assert currency._PTAX_SITE is None  # a failed setup is not kept
 
 
-def test_get_currency_id_list_500_raises(httpx_mock):
-    """Test that 500 response raises BCBAPIError."""
-    httpx_mock.add_response(
-        url=PTAX_ID_LIST_URL,
-        status_code=500,
-    )
-    with pytest.raises(BCBAPIError):
-        currency._currency_id_list()
+@pytest.mark.parametrize("status", [404, 429, 500])
+def test_code_list_http_error_raises_and_is_not_cached(httpx_mock, status):
+    httpx_mock.add_response(url=PTAX_SITE_BASE_URL, text=PTAX_SITE_ROOT_JSON)
+    httpx_mock.add_response(url=PTAX_SITE_METADATA_URL, content=PTAX_SITE_METADATA_XML)
+    httpx_mock.add_response(url=PTAX_MOEDA_PAIS_URL, status_code=status)
+    with pytest.raises(ODataError):
+        currency.get("USD", START, END)
+    assert currency._DEFAULT_CACHE.get(currency._CacheKey("currency_codes")) is None
 
 
-def test_get_currency_id_list_connection_error_raises(httpx_mock):
-    httpx_mock.add_exception(
-        httpx.ConnectError("network down"),
-        url=PTAX_ID_LIST_URL,
-    )
-
-    with pytest.raises(BCBAPIError, match="Currency ID list"):
-        currency._currency_id_list()
-
-
-def test_fetch_symbol_timeout_error_raises(httpx_mock):
-    from tests.conftest import CURRENCY_ID_LIST_HTML, CURRENCY_LIST_CSV
-
-    httpx_mock.add_response(
-        url=PTAX_ID_LIST_URL,
-        content=CURRENCY_ID_LIST_HTML,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=PTAX_CSV_DOWNLOAD_URL,
-        text=CURRENCY_LIST_CSV,
-        status_code=200,
-    )
-    httpx_mock.add_exception(
-        httpx.TimeoutException("request timed out"),
-        url=PTAX_RATE_URL,
-    )
-
-    with pytest.raises(BCBAPIError, match="Currency data for USD"):
-        currency._fetch_symbol_response("USD", START, END)
-
-
-def test_fetch_symbol_404_raises(httpx_mock):
-    """Test that 404 when fetching rates raises BCBAPINotFoundError."""
-    from tests.conftest import CURRENCY_ID_LIST_HTML, CURRENCY_LIST_CSV
-
-    httpx_mock.add_response(
-        url=re.compile(r".*exibeFormularioConsultaBoletim.*"),
-        content=CURRENCY_ID_LIST_HTML,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=re.compile(r".*www4\.bcb\.gov\.br.*\.csv"),
-        text=CURRENCY_LIST_CSV,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=PTAX_RATE_URL,
-        text="",
-        status_code=404,
-        headers={"Content-Type": "text/plain"},
-    )
-    with pytest.raises(BCBAPIError):
-        currency._fetch_symbol_response("USD", START, END)
-
-
-def test_fetch_symbol_429_rate_limit_raises(httpx_mock):
-    """Test that 429 when fetching rates raises BCBRateLimitError."""
-    from bcb.exceptions import BCBRateLimitError
-    from tests.conftest import CURRENCY_ID_LIST_HTML, CURRENCY_LIST_CSV
-
-    httpx_mock.add_response(
-        url=re.compile(r".*exibeFormularioConsultaBoletim.*"),
-        content=CURRENCY_ID_LIST_HTML,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=re.compile(r".*www4\.bcb\.gov\.br.*\.csv"),
-        text=CURRENCY_LIST_CSV,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=PTAX_RATE_URL,
-        text="",
-        status_code=429,
-        headers={"Content-Type": "text/plain"},
-    )
-    with pytest.raises(BCBRateLimitError):
-        currency._fetch_symbol_response("USD", START, END)
+def test_code_list_without_expected_fields_raises(httpx_mock):
+    httpx_mock.add_response(url=PTAX_SITE_BASE_URL, text=PTAX_SITE_ROOT_JSON)
+    httpx_mock.add_response(url=PTAX_SITE_METADATA_URL, content=PTAX_SITE_METADATA_XML)
+    httpx_mock.add_response(url=PTAX_MOEDA_PAIS_URL, text='{"value": [{"x": 1}]}')
+    with pytest.raises(BCBAPIError, match="code list is empty"):
+        currency.get("USD", START, END)
 
 
 # ---------------------------------------------------------------------------
-# Malformed data (CSV/HTML)
+# API response errors: rates
 # ---------------------------------------------------------------------------
 
 
-def test_fetch_symbol_html_error_extracts_message(httpx_mock):
-    """HTML error pages with the expected element raise BCBAPIError."""
-    from tests.conftest import CURRENCY_ID_LIST_HTML, CURRENCY_LIST_CSV
-
-    httpx_mock.add_response(
-        url=PTAX_ID_LIST_URL,
-        content=CURRENCY_ID_LIST_HTML,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=PTAX_CSV_DOWNLOAD_URL,
-        text=CURRENCY_LIST_CSV,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=PTAX_RATE_URL,
-        text="<html><body><div class='msgErro'> No data available </div></body></html>",
-        status_code=200,
-        headers={"Content-Type": "text/html"},
-    )
-
-    with pytest.raises(BCBAPIError, match="No data available"):
-        currency._fetch_symbol_response("USD", START, END)
+@pytest.mark.parametrize("status", [404, 429, 500])
+def test_get_symbol_http_error_raises_odata_error(httpx_mock, status):
+    add_ptax_site_mocks(httpx_mock)
+    add_rate_mock(httpx_mock, text="", status_code=status)
+    with pytest.raises(ODataError):
+        currency._get_symbol("USD", START, END)
 
 
-def test_fetch_symbol_unexpected_html_without_content_type_raises(httpx_mock):
-    """HTML bodies without Content-Type or msgErro still raise BCBAPIError."""
-    from tests.conftest import CURRENCY_ID_LIST_HTML, CURRENCY_LIST_CSV
-
-    httpx_mock.add_response(
-        url=PTAX_ID_LIST_URL,
-        content=CURRENCY_ID_LIST_HTML,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=PTAX_CSV_DOWNLOAD_URL,
-        text=CURRENCY_LIST_CSV,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=PTAX_RATE_URL,
-        text="<html><body><p>temporary failure</p></body></html>",
-        status_code=200,
-        headers={},
-    )
-
-    with pytest.raises(BCBAPIError, match="HTML response.*USD.*recognized"):
-        currency._fetch_symbol_response("USD", START, END)
+def test_get_symbol_timeout_error_raises(httpx_mock):
+    add_ptax_site_mocks(httpx_mock)
+    httpx_mock.add_exception(httpx.TimeoutException("timed out"), url=PTAX_RATE_URL)
+    with pytest.raises(ODataError, match="CotacaoPeridoMoeda"):
+        currency._get_symbol("USD", START, END)
 
 
-def test_get_symbol_missing_content_type_valid_csv_parses(httpx_mock):
-    """Missing Content-Type alone does not reject a valid CSV response."""
-    from tests.conftest import (
-        CURRENCY_ID_LIST_HTML,
-        CURRENCY_LIST_CSV,
-        CURRENCY_RATE_CSV,
-    )
+def test_get_html_page_raises(httpx_mock):
+    """An HTML page (e.g. after a redirect) is an error, never parsed as data."""
+    add_ptax_site_mocks(httpx_mock)
+    add_rate_mock(httpx_mock, text=HTML_PAGE, headers={"Content-Type": "text/html"})
+    with pytest.raises(ODataError, match="invalid JSON"):
+        currency.get("USD", START, END)
 
-    httpx_mock.add_response(
-        url=PTAX_ID_LIST_URL,
-        content=CURRENCY_ID_LIST_HTML,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=PTAX_CSV_DOWNLOAD_URL,
-        text=CURRENCY_LIST_CSV,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=PTAX_RATE_URL,
-        text=CURRENCY_RATE_CSV,
-        status_code=200,
-        headers={},
-    )
 
-    df = currency._get_symbol("USD", START, END)
+def test_get_text_html_page_raises(httpx_mock):
+    add_ptax_site_mocks(httpx_mock)
+    add_rate_mock(httpx_mock, text=HTML_PAGE, headers={"Content-Type": "text/html"})
+    with pytest.raises(BCBAPIError, match="not CSV"):
+        currency.get("USD", START, END, output="text")
 
-    assert ("USD", "bid") in df.columns
+
+def test_get_text_period_without_rates_raises(httpx_mock):
+    from tests.conftest import PTAX_CSV_HEADER
+
+    add_ptax_site_mocks(httpx_mock)
+    add_rate_mock(httpx_mock, text=PTAX_CSV_HEADER)
+    with pytest.raises(BCBAPIError, match="no exchange rates for USD"):
+        currency.get("USD", START, END, output="text")
+
+
+def test_get_http_error_is_not_skipped_in_a_list(httpx_mock):
+    """Only an unknown symbol is skipped; a server error stops the whole call."""
+    add_ptax_site_mocks(httpx_mock)
+    add_rate_mock(httpx_mock)
+    add_rate_mock(httpx_mock, 978, text="", status_code=500)
+    with pytest.raises(ODataError):
+        currency.get(["USD", "EUR"], START, END)
+
+
+def test_get_period_without_rates_is_not_skipped_in_a_list(httpx_mock):
+    add_ptax_site_mocks(httpx_mock)
+    add_rate_mock(httpx_mock)
+    add_rate_mock(httpx_mock, 978, text=PTAX_EMPTY_JSON)
+    with pytest.raises(BCBAPIError, match="no exchange rates for EUR"):
+        currency.get(["USD", "EUR"], START, END)
+
+
+# ---------------------------------------------------------------------------
+# Malformed data
+# ---------------------------------------------------------------------------
 
 
 def test_get_symbol_empty_response_body_raises(httpx_mock):
-    """Empty CSV responses raise BCBAPIError."""
-    from tests.conftest import CURRENCY_ID_LIST_HTML, CURRENCY_LIST_CSV
-
-    httpx_mock.add_response(
-        url=PTAX_ID_LIST_URL,
-        content=CURRENCY_ID_LIST_HTML,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=PTAX_CSV_DOWNLOAD_URL,
-        text=CURRENCY_LIST_CSV,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=PTAX_RATE_URL,
-        text="",
-        status_code=200,
-        headers={"Content-Type": "text/csv"},
-    )
-
-    with pytest.raises(BCBAPIError, match="empty"):
+    add_ptax_site_mocks(httpx_mock)
+    add_rate_mock(httpx_mock, text="")
+    with pytest.raises(ODataError, match="invalid JSON"):
         currency._get_symbol("USD", START, END)
 
 
-def test_get_symbol_malformed_csv_wrong_column_count_raises(httpx_mock):
-    """Test that CSV with wrong column count raises BCBAPIError."""
-    from tests.conftest import CURRENCY_ID_LIST_HTML, CURRENCY_LIST_CSV
-
-    httpx_mock.add_response(
-        url=PTAX_ID_LIST_URL,
-        content=CURRENCY_ID_LIST_HTML,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=PTAX_CSV_DOWNLOAD_URL,
-        text=CURRENCY_LIST_CSV,
-        status_code=200,
-    )
-    # CSV with only 7 columns instead of 8
-    malformed_csv = "01122020;0;0;0;5.0000;5.1000;0\n"
-    httpx_mock.add_response(
-        url=PTAX_RATE_URL,
-        text=malformed_csv,
-        status_code=200,
-    )
-    with pytest.raises(BCBAPIError, match="8 columns"):
-        currency._get_symbol("USD", START, END)
-
-
-def test_get_symbol_malformed_csv_invalid_date_format_raises(httpx_mock):
-    """Test that CSV with invalid date format raises BCBAPIError."""
-    from tests.conftest import CURRENCY_ID_LIST_HTML, CURRENCY_LIST_CSV
-
-    httpx_mock.add_response(
-        url=PTAX_ID_LIST_URL,
-        content=CURRENCY_ID_LIST_HTML,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=PTAX_CSV_DOWNLOAD_URL,
-        text=CURRENCY_LIST_CSV,
-        status_code=200,
-    )
-    # CSV with invalid date format (YYYY-MM-DD instead of DDMMYYYY)
-    malformed_csv = "2020-12-01;0;0;0;5.0000;5.1000;0;0\n"
-    httpx_mock.add_response(
-        url=PTAX_RATE_URL,
-        text=malformed_csv,
-        status_code=200,
-    )
-    with pytest.raises(BCBAPIError, match="date column"):
-        currency._get_symbol("USD", START, END)
-
-
-def test_get_symbol_malformed_csv_invalid_numeric_conversion_raises(httpx_mock):
-    """Test that CSV with non-numeric bid/ask raises BCBAPIError."""
-    from tests.conftest import CURRENCY_ID_LIST_HTML, CURRENCY_LIST_CSV
-
-    httpx_mock.add_response(
-        url=PTAX_ID_LIST_URL,
-        content=CURRENCY_ID_LIST_HTML,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=PTAX_CSV_DOWNLOAD_URL,
-        text=CURRENCY_LIST_CSV,
-        status_code=200,
-    )
-    # CSV with non-numeric bid/ask values
-    malformed_csv = "01122020;0;0;0;INVALID;INVALID;0;0\n"
-    httpx_mock.add_response(
-        url=PTAX_RATE_URL,
-        text=malformed_csv,
-        status_code=200,
-    )
-    with pytest.raises(BCBAPIError, match="numeric columns"):
+def test_get_symbol_without_value_list_raises(httpx_mock):
+    add_ptax_site_mocks(httpx_mock)
+    add_rate_mock(httpx_mock, text='{"error": "x"}')
+    with pytest.raises(ODataError, match="value"):
         currency._get_symbol("USD", START, END)
 
 
@@ -354,53 +184,19 @@ def test_get_invalid_date_input_raises():
 
 
 def test_get_all_symbols_not_found_raises(httpx_mock):
-    """Test that requesting only non-existent symbols raises error."""
-    from tests.conftest import CURRENCY_ID_LIST_HTML, CURRENCY_LIST_CSV
-
-    httpx_mock.add_response(
-        url=PTAX_ID_LIST_URL,
-        content=CURRENCY_ID_LIST_HTML,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=PTAX_CSV_DOWNLOAD_URL,
-        text=CURRENCY_LIST_CSV,
-        status_code=200,
-    )
-    # Request only non-existent currencies
+    """Requesting only symbols missing from MoedaPais raises."""
+    add_ptax_site_mocks(httpx_mock)
     with pytest.raises(CurrencyNotFoundError):
-        currency.get(["ZAR", "AUD"], START, END)
+        currency.get(["ZZ1", "ZZ2"], START, END)
 
 
 def test_get_mixed_valid_invalid_symbols(httpx_mock):
-    """Test getting mix of valid and invalid symbols returns only valid ones."""
-    from tests.conftest import (
-        CURRENCY_ID_LIST_HTML,
-        CURRENCY_LIST_CSV,
-        CURRENCY_RATE_CSV,
-    )
-
-    httpx_mock.add_response(
-        url=PTAX_ID_LIST_URL,
-        content=CURRENCY_ID_LIST_HTML,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=PTAX_CSV_DOWNLOAD_URL,
-        text=CURRENCY_LIST_CSV,
-        status_code=200,
-    )
-    httpx_mock.add_response(
-        url=PTAX_RATE_URL,
-        text=CURRENCY_RATE_CSV,
-        status_code=200,
-    )
-    # Request with both valid (USD) and invalid (ZAR) symbols
-    # Should succeed because at least one is valid
-    df = currency.get(["USD", "ZAR"], START, END)
+    """A mix of valid and invalid symbols returns only the valid ones."""
+    add_ptax_site_mocks(httpx_mock)
+    add_rate_mock(httpx_mock)
+    df = currency.get(["USD", "ZZ1"], START, END)
     assert "USD" in df.columns.get_level_values(0)
-    # ZAR should be skipped
-    assert "ZAR" not in df.columns.get_level_values(0)
+    assert "ZZ1" not in df.columns.get_level_values(0)
 
 
 # ---------------------------------------------------------------------------
@@ -470,26 +266,8 @@ def test_currency_list_stops_after_max_rollback(httpx_mock):
 
 
 # ---------------------------------------------------------------------------
-# HTML error pages and CSV parsing
+# Helpers
 # ---------------------------------------------------------------------------
-
-
-def test_extract_html_error_returns_none_for_unparseable_content():
-    assert currency._extract_currency_html_error(b"") is None
-
-
-def test_extract_html_error_skips_empty_error_divs():
-    content = (
-        b"<html><body><div class='msgErro'> - </div>"
-        b"<div class='msgErro'>Moeda inexistente.</div></body></html>"
-    )
-    assert currency._extract_currency_html_error(content) == "Moeda inexistente"
-
-
-def test_validate_csv_parser_error_raises():
-    # An unclosed quote makes the CSV parser fail.
-    with pytest.raises(BCBAPIError, match="Failed to parse currency CSV"):
-        currency._validate_currency_csv('"01122020;220;A;USD;5,1\n')
 
 
 def test_tidy_df_with_no_matching_side_returns_empty_frame():
@@ -509,27 +287,3 @@ def test_cache_key_repr():
     assert repr(currency._CacheKey(type="currency_list")) == (
         "CacheKey(type='currency_list')"
     )
-
-
-def test_fetch_symbol_empty_html_page_raises_api_error(httpx_mock):
-    """An empty text/html response is a clear BCBAPIError, not an AttributeError."""
-    from tests.conftest import CURRENCY_ID_LIST_HTML, CURRENCY_LIST_CSV
-
-    httpx_mock.add_response(url=PTAX_ID_LIST_URL, content=CURRENCY_ID_LIST_HTML)
-    httpx_mock.add_response(url=PTAX_CSV_DOWNLOAD_URL, text=CURRENCY_LIST_CSV)
-    httpx_mock.add_response(
-        url=PTAX_RATE_URL, content=b"", headers={"Content-Type": "text/html"}
-    )
-
-    with pytest.raises(BCBAPIError, match="USD"):
-        currency.get("USD", START, END)
-
-
-def test_extract_html_error_returns_none_when_parser_fails(monkeypatch):
-    from lxml import etree
-
-    def broken_parse(_):
-        raise etree.ParserError("broken")
-
-    monkeypatch.setattr(currency.html, "parse", broken_parse)
-    assert currency._extract_currency_html_error(b"<html></html>") is None

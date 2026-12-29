@@ -16,6 +16,10 @@ from bcb.odata.framework import (
 )
 from bcb.exceptions import ODataError
 from tests.conftest import (
+    PTAX_BASE_URL,
+    PTAX_METADATA_URL,
+    PTAX_METADATA_XML,
+    PTAX_SERVICE_ROOT_JSON,
     ODATA_SERVICE_ROOT_JSON,
     ODATA_METADATA_XML,
     ODATA_QUERY_RESPONSE_JSON,
@@ -66,49 +70,6 @@ FUNCTION_METADATA_URL = "https://example.test/odata/$metadata"
 FUNCTION_URL_PATTERN = re.compile(r".*CotacaoMoedaPeriodo.*")
 
 
-PTAX_BASE_URL = "https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata/"
-PTAX_METADATA_URL = (
-    "https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata/$metadata"
-)
-PTAX_SERVICE_ROOT_JSON = """{
-  "@odata.context": "https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata/$metadata",
-  "value": [
-    {"name": "CotacaoMoedaPeriodo", "kind": "FunctionImport", "url": "CotacaoMoedaPeriodo"},
-    {"name": "CotacaoMoedaDia", "kind": "FunctionImport", "url": "CotacaoMoedaDia"}
-  ]
-}"""
-PTAX_METADATA_XML = b"""<?xml version="1.0" encoding="utf-8"?>
-<edmx:Edmx Version="4.0" xmlns:edmx="http://docs.oasis-open.org/odata/ns/edmx">
-  <edmx:DataServices>
-    <Schema Namespace="br.gov.bcb.olinda.servico.PTAX" xmlns="http://docs.oasis-open.org/odata/ns/edm">
-      <EntityType Name="TipoCotacaoMoeda">
-        <Property Name="cotacaoCompra" Type="Edm.Decimal"/>
-        <Property Name="dataHoraCotacao" Type="Edm.String"/>
-      </EntityType>
-      <Function Name="CotacaoMoedaPeriodo">
-        <Parameter Name="moeda" Type="Edm.String" Nullable="false"/>
-        <Parameter Name="dataInicial" Type="Edm.String" Nullable="false"/>
-        <Parameter Name="dataFinalCotacao" Type="Edm.String" Nullable="false"/>
-        <ReturnType Type="Collection(br.gov.bcb.olinda.servico.PTAX.TipoCotacaoMoeda)"/>
-      </Function>
-      <Function Name="CotacaoMoedaDia">
-        <Parameter Name="moeda" Type="Edm.String" Nullable="false"/>
-        <Parameter Name="dataCotacao" Type="Edm.String" Nullable="false"/>
-        <ReturnType Type="Collection(br.gov.bcb.olinda.servico.PTAX.TipoCotacaoMoeda)"/>
-      </Function>
-      <EntityContainer Name="Container">
-        <EntitySet Name="_CotacaoMoedaPeriodo" EntityType="br.gov.bcb.olinda.servico.PTAX.TipoCotacaoMoeda"/>
-        <EntitySet Name="_CotacaoMoedaDia" EntityType="br.gov.bcb.olinda.servico.PTAX.TipoCotacaoMoeda"/>
-        <FunctionImport Name="CotacaoMoedaPeriodo"
-                        Function="br.gov.bcb.olinda.servico.PTAX.CotacaoMoedaPeriodo"
-                        EntitySet="br.gov.bcb.olinda.servico.PTAX._CotacaoMoedaPeriodo"/>
-        <FunctionImport Name="CotacaoMoedaDia"
-                        Function="br.gov.bcb.olinda.servico.PTAX.CotacaoMoedaDia"
-                        EntitySet="br.gov.bcb.olinda.servico.PTAX._CotacaoMoedaDia"/>
-      </EntityContainer>
-    </Schema>
-  </edmx:DataServices>
-</edmx:Edmx>"""
 PTAX_PERIODO_URL_PATTERN = re.compile(r".*CotacaoMoedaPeriodo.*")
 PTAX_DIA_URL_PATTERN = re.compile(r".*CotacaoMoedaDia.*")
 
@@ -610,6 +571,10 @@ def test_parameter_formatting_and_type_mapping():
     bool_param = ODataParameter(Name="ativo", Type="Edm.Boolean")
 
     assert decimal_param.format("1.25") == "1.25"
+    # Olinda answers 500 to "220.0" (PTAX_Site CotacaoPeridoMoeda, #94).
+    assert decimal_param.format(220) == "220"
+    assert decimal_param.format("61") == "61"
+    assert decimal_param.format(2.0) == "2"
     assert int_param.format("12") == "12"
     assert string_param.format("USD") == "'USD'"
     assert bool_param.format(True) == "'True'"

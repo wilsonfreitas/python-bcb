@@ -4,7 +4,7 @@ Tests for async_get() functions in sgs, currency, and odata modules.
 """
 
 import re
-from datetime import date, datetime, timedelta
+from datetime import datetime
 
 import httpx
 import pytest
@@ -19,9 +19,11 @@ from bcb.exceptions import (
     SGSError,
 )
 from tests.conftest import (
-    CURRENCY_ID_LIST_HTML,
-    CURRENCY_LIST_CSV,
-    CURRENCY_RATE_CSV,
+    PTAX_RATE_URL,
+    PTAX_RATES_JSON,
+    PTAX_USD_20240102_CSV,
+    add_ptax_site_mocks,
+    ptax_rate_url,
     SGS_JSON_5,
     ODATA_METADATA_XML,
     ODATA_SERVICE_ROOT_JSON,
@@ -33,9 +35,7 @@ pytestmark = pytest.mark.anyio
 START = datetime(2020, 12, 1)
 END = datetime(2020, 12, 7)
 
-PTAX_ID_LIST_URL = re.compile(r".*exibeFormularioConsultaBoletim.*")
 PTAX_CSV_DOWNLOAD_URL = re.compile(r".*www4\.bcb\.gov\.br.*\.csv")
-PTAX_RATE_URL = re.compile(r".*gerarCSVFechamento.*")
 SGS_CODE_URL = re.compile(r".*bcdata\.sgs\..*")
 
 
@@ -50,28 +50,13 @@ def _disable_async_sgs_retry_sleep(monkeypatch):
 
 
 def add_currency_base_mocks(httpx_mock):
-    httpx_mock.add_response(
-        url=PTAX_ID_LIST_URL,
-        content=CURRENCY_ID_LIST_HTML,
-        status_code=200,
-        is_reusable=True,
-    )
-    httpx_mock.add_response(
-        url=PTAX_CSV_DOWNLOAD_URL,
-        text=CURRENCY_LIST_CSV,
-        status_code=200,
-        is_reusable=True,
-    )
+    """PTAX_Site setup: service root, $metadata and MoedaPais (once)."""
+    add_ptax_site_mocks(httpx_mock)
 
 
-def add_currency_rate_mock(httpx_mock):
-    httpx_mock.add_response(
-        url=PTAX_RATE_URL,
-        text=CURRENCY_RATE_CSV,
-        status_code=200,
-        headers={"Content-Type": "text/csv"},
-        is_reusable=True,
-    )
+def add_currency_rate_mock(httpx_mock, text=PTAX_RATES_JSON):
+    """USD (code 220) rates, for every request in the test."""
+    httpx_mock.add_response(url=ptax_rate_url(220), text=text, is_reusable=True)
 
 
 # ---------------------------------------------------------------------------
@@ -242,10 +227,10 @@ async def test_async_get_mixed_valid_invalid_symbols_returns_valid_dataframe(
     add_currency_base_mocks(httpx_mock)
     add_currency_rate_mock(httpx_mock)
 
-    df = await currency.async_get(["USD", "ZAR"], START, END, side="both")
+    df = await currency.async_get(["USD", "ZZ1"], START, END, side="both")
 
     assert "USD" in df.columns.get_level_values(0)
-    assert "ZAR" not in df.columns.get_level_values(0)
+    assert "ZZ1" not in df.columns.get_level_values(0)
 
 
 async def test_async_get_duplicate_symbols_returns_duplicate_columns(httpx_mock):
@@ -259,13 +244,13 @@ async def test_async_get_duplicate_symbols_returns_duplicate_columns(httpx_mock)
 
 async def test_async_get_mixed_valid_invalid_text_returns_valid_dict(httpx_mock):
     add_currency_base_mocks(httpx_mock)
-    add_currency_rate_mock(httpx_mock)
+    add_currency_rate_mock(httpx_mock, PTAX_USD_20240102_CSV)
 
-    result = await currency.async_get(["USD", "ZAR"], START, END, output="text")
+    result = await currency.async_get(["USD", "ZZ1"], START, END, output="text")
 
     assert isinstance(result, dict)
     assert list(result) == ["USD"]
-    assert "01122020" in result["USD"]
+    assert result["USD"] == PTAX_USD_20240102_CSV
 
 
 async def test_async_get_all_invalid_symbols_raise_clear_error(httpx_mock):
@@ -273,9 +258,9 @@ async def test_async_get_all_invalid_symbols_raise_clear_error(httpx_mock):
 
     with pytest.raises(
         CurrencyNotFoundError,
-        match="No valid currency symbols found: ZAR, ZZ1",
+        match="No valid currency symbols found: ZZ1, ZZ2",
     ):
-        await currency.async_get(["ZAR", "ZZ1"], START, END)
+        await currency.async_get(["ZZ1", "ZZ2"], START, END)
 
 
 async def test_async_get_all_invalid_text_symbols_raise_clear_error(httpx_mock):
@@ -283,12 +268,12 @@ async def test_async_get_all_invalid_text_symbols_raise_clear_error(httpx_mock):
 
     with pytest.raises(
         CurrencyNotFoundError,
-        match="No valid currency symbols found: ZAR, ZZ1",
+        match="No valid currency symbols found: ZZ1, ZZ2",
     ):
-        await currency.async_get(["ZAR", "ZZ1"], START, END, output="text")
+        await currency.async_get(["ZZ1", "ZZ2"], START, END, output="text")
 
 
-async def test_async_get_symbol_unexpected_html_raises_bcb_error(httpx_mock):
+async def test_async_get_symbol_unexpected_html_raises_odata_error(httpx_mock):
     add_currency_base_mocks(httpx_mock)
     httpx_mock.add_response(
         url=PTAX_RATE_URL,
@@ -297,20 +282,20 @@ async def test_async_get_symbol_unexpected_html_raises_bcb_error(httpx_mock):
         headers={},
     )
 
-    with pytest.raises(BCBAPIError, match="HTML response.*USD.*recognized"):
+    with pytest.raises(ODataError, match="invalid JSON"):
         await currency._async_get_symbol("USD", START, END)
 
 
-async def test_async_get_symbol_empty_response_body_raises_bcb_error(httpx_mock):
+async def test_async_get_symbol_empty_period_raises(httpx_mock):
     add_currency_base_mocks(httpx_mock)
     httpx_mock.add_response(
         url=PTAX_RATE_URL,
-        text="",
+        text='{"value": []}',
         status_code=200,
-        headers={"Content-Type": "text/csv"},
+        headers={"Content-Type": "application/json"},
     )
 
-    with pytest.raises(BCBAPIError, match="empty"):
+    with pytest.raises(BCBAPIError, match="no exchange rates for USD"):
         await currency._async_get_symbol("USD", START, END)
 
 
@@ -523,55 +508,37 @@ async def test_async_query_collects_dataframe(httpx_mock):
 # ---------------------------------------------------------------------------
 
 
-async def test_async_currency_id_list_connection_error_raises(httpx_mock):
-    httpx_mock.add_exception(httpx.ConnectError("down"), url=PTAX_ID_LIST_URL)
+async def test_async_get_loads_service_and_codes_off_the_event_loop(
+    httpx_mock, monkeypatch
+):
+    """The setup is sync, so async_get runs it in a worker thread, once."""
+    import asyncio
 
-    with pytest.raises(BCBAPIError, match="Currency ID list"):
-        await currency._async_currency_id_list()
+    calls = []
+    real_to_thread = asyncio.to_thread
 
+    async def spy(func, *args, **kwargs):
+        calls.append(func)
+        return await real_to_thread(func, *args, **kwargs)
 
-async def test_async_currency_list_rolls_back_when_missing(httpx_mock):
-    httpx_mock.add_response(url=PTAX_CSV_DOWNLOAD_URL, status_code=404)
-    httpx_mock.add_response(url=PTAX_CSV_DOWNLOAD_URL, text=CURRENCY_LIST_CSV)
+    monkeypatch.setattr(currency.asyncio, "to_thread", spy)
+    add_currency_base_mocks(httpx_mock)
+    add_currency_rate_mock(httpx_mock)
 
-    res = await currency._async_get_valid_currency_list(date.today())
+    await currency.async_get(["USD", "USD"], START, END)
 
-    assert res.status_code == 200
-    yesterday = date.today() - timedelta(1)
-    assert f"M{yesterday:%Y%m%d}.csv" in str(httpx_mock.get_requests()[-1].url)
-
-
-async def test_async_currency_list_retries_then_gives_up(httpx_mock):
-    httpx_mock.add_exception(
-        httpx.ConnectError("down"), url=PTAX_CSV_DOWNLOAD_URL, is_reusable=True
-    )
-
-    with pytest.raises(BCBAPIError, match="Currency list"):
-        await currency._async_get_valid_currency_list(date.today())
-
-    assert len(httpx_mock.get_requests()) == 4  # first try + 3 retries
-
-
-async def test_async_currency_list_server_error_raises(httpx_mock):
-    httpx_mock.add_response(url=PTAX_CSV_DOWNLOAD_URL, status_code=500)
-
-    with pytest.raises(BCBAPIError, match="Currency list"):
-        await currency._async_get_valid_currency_list(date.today())
-
-
-async def test_async_currency_list_stops_after_max_rollback(httpx_mock):
-    with pytest.raises(BCBAPIError, match="last 2 days"):
-        await currency._async_get_valid_currency_list(
-            date.today() - timedelta(3), max_rollback=2
-        )
-    assert httpx_mock.get_requests() == []
+    assert calls == [currency._currency_codes]
+    service_requests = [
+        r for r in httpx_mock.get_requests() if "CotacaoPeridoMoeda(" not in str(r.url)
+    ]
+    assert len(service_requests) == 3  # service root, $metadata, MoedaPais: once
 
 
 async def test_async_currency_rate_connection_error_raises(httpx_mock):
     add_currency_base_mocks(httpx_mock)
     httpx_mock.add_exception(httpx.ConnectError("down"), url=PTAX_RATE_URL)
 
-    with pytest.raises(BCBAPIError, match="Currency data for USD"):
+    with pytest.raises(ODataError, match="CotacaoPeridoMoeda"):
         await currency.async_get("USD", START, END)
 
 
@@ -580,26 +547,26 @@ async def test_async_currency_server_error_is_raised_not_skipped(httpx_mock):
     add_currency_base_mocks(httpx_mock)
     httpx_mock.add_response(url=PTAX_RATE_URL, status_code=500, is_reusable=True)
 
-    with pytest.raises(BCBAPIError):
+    with pytest.raises(ODataError):
         await currency.async_get("USD", START, END)
-    with pytest.raises(BCBAPIError):
+    with pytest.raises(ODataError):
         await currency.async_get("USD", START, END, output="text")
 
 
 async def test_async_currency_text_all_unknown_raises(httpx_mock):
     add_currency_base_mocks(httpx_mock)
 
-    with pytest.raises(CurrencyNotFoundError, match="ZAR, AUD"):
-        await currency.async_get(["ZAR", "AUD"], START, END, output="text")
+    with pytest.raises(CurrencyNotFoundError, match="ZZ1, ZZ2"):
+        await currency.async_get(["ZZ1", "ZZ2"], START, END, output="text")
 
 
 async def test_async_currency_text_single_symbol_returns_string(httpx_mock):
     add_currency_base_mocks(httpx_mock)
-    add_currency_rate_mock(httpx_mock)
+    add_currency_rate_mock(httpx_mock, PTAX_USD_20240102_CSV)
 
     text = await currency.async_get("USD", START, END, output="text")
 
-    assert text == CURRENCY_RATE_CSV
+    assert text == PTAX_USD_20240102_CSV
 
 
 # ---------------------------------------------------------------------------
