@@ -918,7 +918,7 @@ span.linenos.special { color: #000000; background-color: #ffffc0; padding-left: 
 <h1 id="moedas">Moedas<a class="anchor-link" href="#moedas">¶</a></h1><p>O pacote tem 2 APIs que dão acesso a informações de moedas.</p>
 <ul>
 <li><a href="#api-odata-de-moedas">API OData de Moedas</a> com cotações de taxas de câmbio</li>
-<li>Webscraping no <a href="#conversor-de-moedas">Conversor de Moedas</a></li>
+<li>O módulo <a href="#conversor-de-moedas"><code>bcb.currency</code></a>, com os dados da aba "Cotação de moedas" do site do BCB</li>
 </ul>
 <h2 id="api-odata-de-moedas">API OData de Moedas<a class="anchor-link" href="#api-odata-de-moedas">¶</a></h2><p>A classe <code>bcb.PTAX</code> retorna cotações de moedas obtidas a partir da <a href="https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/documentacao">API de Moedas</a> do BCB. Esta implementação é mais estável que a do <a href="#conversor-de-moedas">Conversor de Moedas</a>. O método <code>describe</code> mostra os <em>endpoints</em>, parâmetros e propriedades disponíveis.</p>
 </div>
@@ -1525,8 +1525,8 @@ Properties: paridadeCompra &lt;float&gt;, paridadeVenda &lt;float&gt;, cotacaoCo
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<h2 id="conversor-de-moedas">Conversor de Moedas<a class="anchor-link" href="#conversor-de-moedas">¶</a></h2><p>O módulo <code>bcb.currency</code> obtém dados de moedas do conversor de moedas do Banco Central através de webscraping. Os parâmetros <code>start</code> e <code>end</code> aceitam strings <code>YYYY-MM-DD</code>, <code>datetime.date</code>, <code>datetime.datetime</code> ou <code>bcb.utils.Date</code>.</p>
-<p>Para consultas longas ou respostas lentas, informe <code>timeout</code> na chamada. O valor é usado em cada requisição HTTP feita por <code>currency.get</code> na chamada corrente, incluindo a busca inicial das listas de moedas quando elas ainda não estiverem em cache.</p>
+<h2 id="conversor-de-moedas">Conversor de Moedas<a class="anchor-link" href="#conversor-de-moedas">¶</a></h2><p>O módulo <code>bcb.currency</code> obtém as cotações de fechamento da aba "Cotação de moedas" da página <a href="https://www.bcb.gov.br/estabilidadefinanceira/cotacoesmoedas">Cotação e conversor de valores</a> do Banco Central. Os dados vêm do serviço OData <code>PTAX_Site</code> que a página usa (função <code>CotacaoPeridoMoeda</code>), com uma cotação por dia para qualquer moeda da página. Um símbolo que o BCB não tem levanta <code>CurrencyNotFoundError</code> (e é pulado numa lista de símbolos); um período sem cotação, como um fim de semana, levanta <code>BCBAPIError</code>. Os parâmetros <code>start</code> e <code>end</code> aceitam strings <code>YYYY-MM-DD</code>, <code>datetime.date</code>, <code>datetime.datetime</code> ou <code>bcb.utils.Date</code>.</p>
+<p>Para consultas longas ou respostas lentas, informe <code>timeout</code> na chamada. O valor é usado em cada requisição HTTP feita por <code>currency.get</code> na chamada corrente, incluindo a busca inicial do serviço e da tabela de códigos de moedas quando eles ainda não estiverem em cache.</p>
 <div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">bcb</span><span class="w"> </span><span class="kn">import</span> <span class="n">currency</span>
 
 <span class="n">df</span> <span class="o">=</span> <span class="n">currency</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"USD"</span><span class="p">,</span> <span class="n">start</span><span class="o">=</span><span class="s2">"1980-01-01"</span><span class="p">,</span> <span class="n">end</span><span class="o">=</span><span class="s2">"2026-01-01"</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="mi">120</span><span class="p">)</span>
@@ -1831,7 +1831,7 @@ df.plot(figsize=(12, 6));</div>
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<p>O parâmetro <code>tidy</code> só afeta o retorno <code>output='dataframe'</code>. Quando <code>output='text'</code> é usado, a função continua retornando o CSV bruto.</p>
+<p>O parâmetro <code>tidy</code> só afeta o retorno <code>output='dataframe'</code>. Quando <code>output='text'</code> é usado, a função continua retornando o CSV bruto (agora o CSV do serviço <code>PTAX_Site</code>, com vírgula decimal).</p>
 <h3 id="obtendo-o-csv-bruto">Obtendo o CSV bruto<a class="anchor-link" href="#obtendo-o-csv-bruto">¶</a></h3><p>Para pipelines de dados onde o dado bruto deve ser persistido antes de qualquer transformação, o parâmetro <code>output='text'</code> pode ser passado à função <code>bcb.currency.get</code>.</p>
 <p>Para um único símbolo é retornada uma <code>str</code> com o CSV bruto; para múltiplos símbolos é retornado um <code>dict</code> mapeando símbolo ISO → CSV string.</p>
 <div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">bcb</span><span class="w"> </span><span class="kn">import</span> <span class="n">currency</span>

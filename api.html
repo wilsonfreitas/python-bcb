@@ -3068,7 +3068,10 @@ quando solicitado mais de uma série temporal.</p>
 
     <div class="doc doc-contents ">
 
-        <p>O módulo :py:mod:<code>bcb.currency</code> tem como objetivo fazer consultas no site do conversor de moedas do BCB.</p>
+        <p>O módulo :py:mod:<code>bcb.currency</code> consulta as cotações de fechamento do conversor
+de moedas do BCB (aba "Cotação de moedas" de
+https://www.bcb.gov.br/estabilidadefinanceira/cotacoesmoedas), que usa o serviço
+OData <code>PTAX_Site</code> do Olinda.</p>
 
     </div>
 
@@ -3089,9 +3092,10 @@ quando solicitado mais de uma série temporal.</p>
     <div class="doc doc-contents ">
 
         <p>Clear the module-level session cache.</p>
-<p>:func:<code>get</code> and :func:<code>get_currency_list</code> cache the currency ID list and
-the full currency master table for the duration of the Python session so
-that repeated calls do not make redundant HTTP requests.  Call this
+<p>:func:<code>get</code> keeps the <code>PTAX_Site</code> OData service (service root and
+<code>$metadata</code>) and its currency code table, and :func:<code>get_currency_list</code>
+keeps the full currency master table for the duration of the Python session so that repeated
+calls do not make redundant HTTP requests.  Call this
 function to force a fresh fetch on the next request (useful in tests or
 long-running scripts where the master data may have changed).</p>
 
@@ -3392,7 +3396,8 @@ por <code>side</code>.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Define o formato de saída. Use <code>"text"</code> para retornar o CSV bruto.</p>
+                <p>Define o formato de saída. Use <code>"text"</code> para retornar o CSV bruto
+do serviço.</p>
               </div>
             </td>
             <td>
@@ -3470,7 +3475,7 @@ Quando omitido, usa o timeout padrão do cliente compartilhado.</p>
           </tr>
           <tr class="doc-section-item">
 <td></td>            <td>
-                  <code>The currency ID list and the master currency table are cached in memory</code>
+                  <code>Os dados são os do conversor de moedas do BCB (aba &#34;Cotação de moedas&#34;</code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -3480,7 +3485,7 @@ Quando omitido, usa o timeout padrão do cliente compartilhado.</p>
           </tr>
           <tr class="doc-section-item">
 <td></td>            <td>
-                  <code>for the lifetime of the Python session so that multiple calls to</code>
+                  <code>de https://www.bcb.gov.br/estabilidadefinanceira/cotacoesmoedas), que</code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -3490,7 +3495,7 @@ Quando omitido, usa o timeout padrão do cliente compartilhado.</p>
           </tr>
           <tr class="doc-section-item">
 <td></td>            <td>
-                  <code>func:`get` do not repeat the same HTTP requests.  Use</code>
+                  <code>usa o serviço OData ``PTAX_Site`` (função ``CotacaoPeridoMoeda``): uma</code>
             </td>
             <td>
               <div class="doc-md-description">
@@ -3500,7 +3505,97 @@ Quando omitido, usa o timeout padrão do cliente compartilhado.</p>
           </tr>
           <tr class="doc-section-item">
 <td></td>            <td>
-                  <code>func:`clear_cache` to invalidate the cache when fresh data is needed.</code>
+                  <code>cotação de fechamento por dia, com ``bid`` = ``taxaCompra`` e ``ask`` =</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+<td></td>            <td>
+                  <code>``taxaVenda``. O símbolo é convertido no código de moeda do BCB pela</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+<td></td>            <td>
+                  <code>tabela ``MoedaPais``; um símbolo que não está nela levanta</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+<td></td>            <td>
+                  <code>class:`~bcb.exceptions.CurrencyNotFoundError` (e é pulado numa lista).</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+<td></td>            <td>
+                  <code>Um período sem cotação (um fim de semana, por exemplo) levanta</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+<td></td>            <td>
+                  <code>class:`~bcb.exceptions.BCBAPIError`. Erros HTTP do serviço levantam</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+<td></td>            <td>
+                  <code>class:`~bcb.exceptions.ODataError`.</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+<td></td>            <td>
+                  <code>O serviço e a tabela de códigos ficam em memória durante a sessão (três</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+<td></td>            <td>
+                  <code>requisições a mais na primeira chamada: raiz do serviço, ``$metadata`` e</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+<td></td>            <td>
+                  <code>``MoedaPais``). Use :func:`clear_cache` para buscá-los de novo.</code>
             </td>
             <td>
               <div class="doc-md-description">
