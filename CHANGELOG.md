@@ -4,6 +4,19 @@
 
 ### Fixed
 - Requests that BCB's firewall rejects are now reported as `BCBAPIBlockedError`. The rejection is an HTML page titled "Request Rejected" served with status 200, so it passed the status check and reached the parsers: `sgs.get_json()` returned the page as if it were the series JSON. `raise_for_status()` now checks the body before a 200 is accepted, and the SGS fetch path checks it before parsing. `with_retry` retries the new error, because a block is often temporary. (#88)
+- `currency.get` and `currency.async_get` raised `CurrencyNotFoundError` for every symbol, USD and EUR included, since 12/2026: the legacy PTAX pages (`ptax.bcb.gov.br/ptax_internet/...`) now redirect to an HTML page on bcb.gov.br, the currency id list came back empty and the empty list was cached for the session. Rates now come from the service behind the "Cotação de moedas" tab of https://www.bcb.gov.br/estabilidadefinanceira/cotacoesmoedas: the OData service `PTAX_Site` on olinda.bcb.gov.br (`CotacaoPeridoMoeda`, one closing rate per day, `bid` = `taxaCompra`, `ask` = `taxaVenda`). The symbol is mapped to the BCB currency code with `MoedaPais` (the active code, or else the most recently excluded one, so retired currencies such as VEF keep their history). The values are the same as before (the series in `docs/currency.ipynb`, USD/EUR 2000–2021 included, are unchanged), and all ~160 currencies of the page are served. Days the service repeats (USD and EUR on 2019-11-12 and 2019-12-23, some rows with nulls) give one row with the rate. An empty code list is never cached. (#94)
+- OData function parameters of type `Edm.Decimal` were sent as `220.0`; whole numbers are now sent as `220`. Olinda answers 500 to `220.0` (`PTAX_Site`). (#94)
+
+### Changed
+- `currency.get` fetches the `PTAX_Site` service root, `$metadata` and `MoedaPais` once per session (three requests on the first call); `clear_cache()` drops them. `async_get` loads them in a worker thread, so the event loop is not blocked. (#94)
+- `output="text"` returns the service's CSV (`dataCotacao,paridadeCompra,paridadeVenda,taxaCompra,taxaVenda,pmFixing,codigoMoeda,tipoMoeda`, decimal comma) instead of the old 8-column PTAX CSV. (#94)
+- HTTP errors and invalid JSON of the currency requests now raise `ODataError`, like the other OData APIs, instead of `BCBAPIError` / `BCBRateLimitError`. Both derive from `BCBError`. A period without rates (a weekend, for example) still raises `BCBAPIError`, and an unknown symbol `CurrencyNotFoundError`. (#94)
+
+## [0.5.1] - 2026-12-17
+
+### Fixed
+- All OData APIs (`PTAX`, `Expectativas`, ...) failed with a DNS error since 12–13/12/2026: Olinda's service root now puts an internal host (`was-p.bcnet.bcb.gov.br`) in `@odata.context`. The `$metadata` URL is now built from the service root (`<root>/$metadata`), as the OData standard defines, and `@odata.context` is ignored. This also makes `ODataAPI` work with the new SGS OData service (`https://www3.bcb.gov.br/sgspub/rest/odata/`), which returns a relative `"$metadata"`. (#91, #92)
+- OData metadata with a simple entity set name in `FunctionImport` (`EntitySet="_CotacaoMoedaDia"`, used by Olinda since 12/2026) raised `ODataError`; both simple and qualified names are now accepted. (#91)
 
 ## [0.5.0] - 2026-11-28
 

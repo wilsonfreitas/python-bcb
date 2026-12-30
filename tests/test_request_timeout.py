@@ -10,9 +10,13 @@ from bcb import http as http_module
 from bcb.odata import framework as odata_framework
 from bcb.odata.api import Expectativas
 from tests.conftest import (
-    CURRENCY_ID_LIST_HTML,
     CURRENCY_LIST_CSV,
-    CURRENCY_RATE_CSV,
+    PTAX_MOEDA_PAIS_JSON,
+    PTAX_RATES_JSON,
+    PTAX_SITE_BASE_URL,
+    PTAX_SITE_METADATA_URL,
+    PTAX_SITE_METADATA_XML,
+    PTAX_SITE_ROOT_JSON,
     ODATA_METADATA_XML,
     ODATA_QUERY_RESPONSE_JSON,
     ODATA_SERVICE_ROOT_JSON,
@@ -45,15 +49,19 @@ def response_for_url(url: str) -> httpx.Response:
     request = httpx.Request("GET", url)
     if "bcdata.sgs" in url:
         return httpx.Response(200, text=SGS_JSON_5, request=request)
-    if "exibeFormularioConsultaBoletim" in url:
-        return httpx.Response(200, content=CURRENCY_ID_LIST_HTML, request=request)
+    if url == PTAX_SITE_BASE_URL:
+        return httpx.Response(200, text=PTAX_SITE_ROOT_JSON, request=request)
+    if url == PTAX_SITE_METADATA_URL:
+        return httpx.Response(200, content=PTAX_SITE_METADATA_XML, request=request)
+    if "/PTAX_Site/" in url and "MoedaPais()" in url:
+        return httpx.Response(200, text=PTAX_MOEDA_PAIS_JSON, request=request)
     if "Download/fechamento" in url:
         return httpx.Response(200, text=CURRENCY_LIST_CSV, request=request)
-    if "gerarCSVFechamento" in url:
+    if "/PTAX_Site/" in url and "CotacaoPeridoMoeda(" in url:
         return httpx.Response(
             200,
-            text=CURRENCY_RATE_CSV,
-            headers={"Content-Type": "text/csv"},
+            text=PTAX_RATES_JSON,
+            headers={"Content-Type": "application/json"},
             request=request,
         )
     if url == EXPECTATIVAS_BASE_URL:
@@ -99,13 +107,26 @@ def test_currency_get_passes_timeout_to_all_initial_requests(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = RecordingClient()
-    monkeypatch.setattr(currency, "get_client", lambda: client)
+    monkeypatch.setattr(odata_framework, "get_client", lambda: client)
 
     df = currency.get("USD", START, END, timeout=60.0)
 
     assert isinstance(df, pd.DataFrame)
-    assert len(client.calls) == 3
-    assert timeout_values(client) == [60.0, 60.0, 60.0]
+    # service root, $metadata, MoedaPais, CotacaoPeridoMoeda
+    assert timeout_values(client) == [60.0, 60.0, 60.0, 60.0]
+
+
+def test_currency_get_first_timeout_does_not_stick_to_the_cached_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = RecordingClient()
+    monkeypatch.setattr(odata_framework, "get_client", lambda: client)
+
+    currency.get("USD", START, END, timeout=60.0)
+    currency.get("USD", START, END)
+
+    assert len(client.calls) == 5  # service and codes are fetched once
+    assert "timeout" not in client.calls[-1][1]
 
 
 def test_currency_get_currency_list_passes_timeout(
@@ -164,14 +185,17 @@ async def test_async_sgs_get_json_passes_timeout(
 async def test_async_currency_get_passes_timeout_to_all_initial_requests(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = AsyncRecordingClient()
-    monkeypatch.setattr(currency, "get_async_client", lambda: client)
+    sync_client = RecordingClient()
+    async_client = AsyncRecordingClient()
+    monkeypatch.setattr(odata_framework, "get_client", lambda: sync_client)
+    monkeypatch.setattr(odata_framework, "get_async_client", lambda: async_client)
 
     df = await currency.async_get("USD", START, END, timeout=35.0)
 
     assert isinstance(df, pd.DataFrame)
-    assert len(client.calls) == 3
-    assert timeout_values(client) == [35.0, 35.0, 35.0]
+    # service root, $metadata, MoedaPais: in a worker thread
+    assert timeout_values(sync_client) == [35.0, 35.0, 35.0]
+    assert timeout_values(async_client) == [35.0]
 
 
 @pytest.mark.anyio
