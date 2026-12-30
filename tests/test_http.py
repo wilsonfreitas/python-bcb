@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from bcb.exceptions import (
+    BCBAPIBlockedError,
     BCBAPIError,
     BCBAPINotFoundError,
     BCBAPIServerError,
@@ -30,6 +31,49 @@ def test_raise_for_status_allows_expected_status() -> None:
 
 def test_raise_for_status_allows_expected_status_tuple() -> None:
     raise_for_status(make_response(202), context="Example", expected_status=(200, 202))
+
+
+# The page BCB's firewall serves instead of the API payload when it blocks a
+# client. It arrives with status 200, so the status check alone lets it through.
+F5_BLOCK_PAGE = (
+    b"<html><head><title>Request Rejected</title></head>"
+    b"<body>The requested URL was rejected. Please consult with your administrator."
+    b"<br><br>Your support ID is: 1234567890</body></html>"
+)
+
+
+def make_blocked_response() -> httpx.Response:
+    request = httpx.Request("GET", "https://example.test/resource")
+    return httpx.Response(200, request=request, content=F5_BLOCK_PAGE)
+
+
+def test_raise_for_status_raises_blocked_error_for_firewall_page() -> None:
+    with pytest.raises(BCBAPIBlockedError) as exc_info:
+        raise_for_status(make_blocked_response(), context="SGS time series code=1")
+
+    assert exc_info.value.status_code == 200
+    assert "SGS time series code=1" in str(exc_info.value)
+    assert "rejected by the BCB firewall" in str(exc_info.value)
+
+
+def test_raise_for_status_allows_html_that_is_not_a_block_page() -> None:
+    request = httpx.Request("GET", "https://example.test/resource")
+    response = httpx.Response(
+        200,
+        request=request,
+        content=b"<html><body><select name='ChkMoeda'></select></body></html>",
+    )
+
+    raise_for_status(response, context="Currency list")
+
+
+def test_raise_for_status_uses_custom_blocked_message() -> None:
+    with pytest.raises(BCBAPIBlockedError, match="BCB refused this request"):
+        raise_for_status(
+            make_blocked_response(),
+            context="PTAX",
+            blocked_message="BCB refused this request",
+        )
 
 
 @pytest.mark.parametrize(
@@ -196,6 +240,22 @@ def test_with_retry_decorator_returns_successful_result() -> None:
 
     assert sample(21) == 42
     assert calls == [21]
+
+
+def test_with_retry_retries_blocked_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    attempts: list[int] = []
+
+    @http_module.with_retry
+    def fetch() -> None:
+        attempts.append(1)
+        raise BCBAPIBlockedError("BCB rejected the request", 200)
+
+    monkeypatch.setattr(fetch.retry, "sleep", lambda _: None)
+
+    with pytest.raises(BCBAPIBlockedError):
+        fetch()
+
+    assert len(attempts) == 4
 
 
 @pytest.mark.anyio
