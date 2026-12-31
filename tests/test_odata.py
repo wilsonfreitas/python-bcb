@@ -1202,6 +1202,21 @@ def test_endpoint_date_format_override_is_applied(httpx_mock, monkeypatch):
     assert df["Data"].iloc[0] == pd.Timestamp("2024-03-01")
 
 
+@pytest.mark.parametrize("rows", [[], [{"CodInst": "12345678"}]])
+def test_ifdata_cadastro_without_date_column(httpx_mock, rows):
+    """A projection or an empty result may omit the YYYYMM date column."""
+    from types import SimpleNamespace
+
+    from bcb.odata.api import EndpointQuery
+
+    httpx_mock.add_response(json={"value": rows})
+    query = EndpointQuery(SimpleNamespace(name="IfDataCadastro"), FUNCTION_BASE_URL)
+
+    result = query.select(ODataProperty(Name="CodInst", Type="Edm.String")).collect()
+
+    pd.testing.assert_frame_equal(result, pd.DataFrame(rows))
+
+
 def test_date_columns_missing_from_response_are_skipped(httpx_mock):
     add_service_mocks(httpx_mock)
     httpx_mock.add_response(

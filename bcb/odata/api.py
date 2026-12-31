@@ -96,12 +96,10 @@ class EndpointQuery(ODataQuery):
                     self.entity.name, {}
                 )
                 for col in self._DATE_COLUMN_NAMES:
-                    if col in endpoint_overrides:
+                    if col in data.columns:
                         data[col] = pd.to_datetime(
-                            data[col], format=endpoint_overrides[col]
+                            data[col], format=endpoint_overrides.get(col)
                         )
-                    elif col in data.columns:
-                        data[col] = pd.to_datetime(data[col])
         return data
 
     @overload
