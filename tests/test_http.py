@@ -110,7 +110,9 @@ def test_feature_modules_do_not_import_private_http_clients() -> None:
     for module_path in Path("bcb").rglob("*.py"):
         if module_path == Path("bcb/http.py"):
             continue
-        tree = ast.parse(module_path.read_text(), filename=str(module_path))
+        tree = ast.parse(
+            module_path.read_text(encoding="utf-8"), filename=str(module_path)
+        )
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module == "bcb.http":
                 imported = {alias.name for alias in node.names}
